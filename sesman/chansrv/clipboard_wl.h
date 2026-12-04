@@ -30,8 +30,7 @@ clipboard_wl_init(void);
 int
 clipboard_wl_deinit(void);
 int
-clipboard_wl_data_in(struct stream *s, int chan_id, int chan_flags,
-                     int length, int total_length);
+clipboard_wl_process_pdu(struct stream *s);
 int
 clipboard_wl_get_wait_objs(tbus *objs, int *count, int *timeout);
 int

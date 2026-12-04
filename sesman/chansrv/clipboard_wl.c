@@ -163,7 +163,6 @@ static struct wl_display *g_display;
 static struct wl_seat *g_seat;
 static struct ext_data_control_manager_v1 *g_mgr;
 static struct ext_data_control_device_v1 *g_device;
-static struct stream *g_ins;            /* reassembly of chunked PDUs */
 static int g_long_names = 1;            /* CB_USE_LONG_FORMAT_NAMES agreed */
 
 /* client -> session */
@@ -716,8 +715,6 @@ clipboard_wl_init(void)
     g_device = ext_data_control_manager_v1_get_data_device(g_mgr, g_seat);
     ext_data_control_device_v1_add_listener(g_device, &g_device_listener,
                                             NULL);
-    make_stream(g_ins);
-    init_stream(g_ins, 8192);
 
     /* caps, then monitor ready, as the X11 backend does */
     make_stream(s);
@@ -770,8 +767,6 @@ clipboard_wl_deinit(void)
     g_display = NULL;
     g_seat = NULL;
     g_mgr = NULL;
-    free_stream(g_ins);
-    g_ins = NULL;
     g_up = 0;
     return 0;
 }
@@ -918,6 +913,11 @@ process_data_request(struct stream *s)
     int id;
     int fds[2];
 
+    if (!s_check_rem_and_log(s, 4, "Parsing CLIPRDR_FORMAT_DATA_REQUEST"))
+    {
+        send_pdu(CB_FORMAT_DATA_RESPONSE, CB_RESPONSE_FAIL, NULL, 0);
+        return;
+    }
     in_uint32_le(s, id);
     if (g_sel != NULL)
     {
@@ -1173,6 +1173,10 @@ process_caps(struct stream *s)
     int sets;
     int i;
 
+    if (!s_check_rem_and_log(s, 4, "Parsing CLIPRDR_CAPS"))
+    {
+        return;
+    }
     in_uint16_le(s, sets);
     in_uint8s(s, 2);
     for (i = 0; i < sets && s_check_rem(s, 4); i++)
@@ -1183,6 +1187,12 @@ process_caps(struct stream *s)
 
         in_uint16_le(s, type);
         in_uint16_le(s, len);
+        if (len < 4 || !s_check_rem(s, len - 4))
+        {
+            LOG(LOG_LEVEL_ERROR, "clipboard_wl: bad capability set length %d",
+                len);
+            return;
+        }
         if (type == CB_CAPSTYPE_GENERAL && s_check_rem(s, 8))
         {
             int version;
@@ -1198,11 +1208,10 @@ process_caps(struct stream *s)
 }
 
 /*****************************************************************************/
+/* a whole clipboard PDU from the client, reassembled by the caller */
 int
-clipboard_wl_data_in(struct stream *s, int chan_id, int chan_flags,
-                     int length, int total_length)
+clipboard_wl_process_pdu(struct stream *s)
 {
-    struct stream *ls;
     int msg_type;
     int msg_flags;
     int msg_len;
@@ -1211,50 +1220,40 @@ clipboard_wl_data_in(struct stream *s, int chan_id, int chan_flags,
     {
         return 0;
     }
-    if ((chan_flags & 3) == 3)
+    if (!s_check_rem_and_log(s, 8, "Parsing [MS-RDPECLIP] CLIPRDR_HEADER"))
     {
-        ls = s;
+        return 1;
     }
-    else
+    in_uint16_le(s, msg_type);
+    in_uint16_le(s, msg_flags);
+    in_uint32_le(s, msg_len);
+    /* Some clients pad the PDU past msg_len, as process_clipboard_pdu()
+       explains, so it may be shorter than the stream but not longer */
+    if (msg_len < 0 || msg_len > s_rem(s))
     {
-        if (chan_flags & 1)
-        {
-            init_stream(g_ins, total_length);
-        }
-        in_uint8a(s, g_ins->end, length);
-        g_ins->end += length;
-        if ((chan_flags & 2) == 0)
-        {
-            return 0;
-        }
-        ls = g_ins;
+        LOG(LOG_LEVEL_ERROR, "clipboard_wl: bad embedded size in PDU");
+        return 1;
     }
-    if (!s_check_rem(ls, 8))
-    {
-        return 0;
-    }
-    in_uint16_le(ls, msg_type);
-    in_uint16_le(ls, msg_flags);
-    in_uint32_le(ls, msg_len);
+    s->end = s->p + msg_len;
     switch (msg_type)
     {
         case CB_CLIP_CAPS:
-            process_caps(ls);
+            process_caps(s);
             break;
         case CB_FORMAT_LIST:
-            process_format_list(ls, msg_flags, msg_len);
+            process_format_list(s, msg_flags, msg_len);
             break;
         case CB_FORMAT_DATA_REQUEST:
-            process_data_request(ls);
+            process_data_request(s);
             break;
         case CB_FORMAT_DATA_RESPONSE:
-            process_data_response(ls, msg_flags, msg_len);
+            process_data_response(s, msg_flags, msg_len);
             break;
         case CB_FILECONTENTS_REQUEST:
-            clipboard_process_file_request(ls, msg_flags, msg_len);
+            clipboard_process_file_request(s, msg_flags);
             break;
         case CB_FILECONTENTS_RESPONSE:
-            clipboard_process_file_response(ls, msg_flags, msg_len);
+            clipboard_process_file_response(s, msg_flags);
             break;
         default:
             break;

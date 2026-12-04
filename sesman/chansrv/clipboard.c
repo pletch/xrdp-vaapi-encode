@@ -179,6 +179,7 @@ x-special/gnome-copied-files
 #endif
 #include "clipboard_file.h"
 #include "clipboard_common.h"
+#include "dechunker.h"
 #include "xcommon.h"
 #include "chansrv_fuse.h"
 #include "ms-rdpeclip.h"
@@ -957,16 +958,14 @@ clipboard_refuse_selection(XSelectionRequestEvent *req)
    updated with new clipboard data; contains Clipboard Format ID
    and name pairs of new Clipboard Formats on the clipboard. */
 static int
-clipboard_process_format_announce(struct stream *s, int clip_msg_status,
-                                  int clip_msg_len)
+clipboard_process_format_announce(struct stream *s, int clip_msg_status)
 {
     int formatId;
-    int bytes;
     char desc[256];
+    int format_name_length;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_format_announce: "
               "CLIPRDR_FORMAT_ANNOUNCE");
-    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_format_announce %d", clip_msg_len);
     clipboard_send_format_ack();
 
     xfuse_clear_clip_dir();
@@ -974,15 +973,18 @@ clipboard_process_format_announce(struct stream *s, int clip_msg_status,
 
     desc[0] = 0;
     g_num_formatIds = 0;
-    while (clip_msg_len > 3)
+
+    // For CLIPRDR_SHORT_FORMAT_NAME, each structure must be 36 bytes. For
+    // CLIPRDR_LONG_FORMAT_NAME, it must be at least 6 (4 + terminator)
+    format_name_length = (g_cliprdr_flags & CB_USE_LONG_FORMAT_NAMES)
+                         ? 6 : 36;
+    while (s_check_rem(s, format_name_length))
     {
         in_uint32_le(s, formatId);
-        clip_msg_len -= 4;
         if (g_cliprdr_flags & CB_USE_LONG_FORMAT_NAMES)
         {
             /* CLIPRDR_LONG_FORMAT_NAME */
-            bytes = clipboard_in_utf16_le_as_utf8(s, desc, sizeof(desc));
-            clip_msg_len -= bytes;
+            (void)clipboard_in_utf16_le_as_utf8(s, desc, sizeof(desc));
         }
         else
         {
@@ -990,11 +992,9 @@ clipboard_process_format_announce(struct stream *s, int clip_msg_status,
             /* 32 ASCII 8 characters or 16 Unicode characters */
             in_utf16_le_fixed_as_utf8(s, 16, desc, sizeof(desc));
             desc[15] = 0;
-            clip_msg_len -= 32;
         }
         LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_format_announce: formatId 0x%8.8x "
-                  "wszFormatName [%s] clip_msg_len %d", formatId, desc,
-                  clip_msg_len);
+                  "wszFormatName [%s]", formatId, desc);
         if (g_num_formatIds <= 15)
         {
             g_formatIds[g_num_formatIds] = formatId;
@@ -1031,8 +1031,7 @@ clipboard_process_format_announce(struct stream *s, int clip_msg_status,
 /* response to CB_FORMAT_LIST; used to indicate whether
    processing of the Format List PDU was successful */
 static int
-clipboard_process_format_ack(struct stream *s, int clip_msg_status,
-                             int clip_msg_len)
+clipboard_process_format_ack(struct stream *s, int clip_msg_status)
 {
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_format_ack: CLIPRDR_FORMAT_ACK");
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_format_ack:");
@@ -1065,8 +1064,7 @@ clipboard_send_data_response_failed(void)
  * sent by recipient of CB_FORMAT_LIST; used to request data for one
  * of the formats that was listed in CB_FORMAT_LIST */
 static int
-clipboard_process_data_request(struct stream *s, int clip_msg_status,
-                               int clip_msg_len)
+clipboard_process_data_request(struct stream *s, int clip_msg_status)
 {
     int requestedFormatId;
 
@@ -1074,6 +1072,10 @@ clipboard_process_data_request(struct stream *s, int clip_msg_status,
               "CLIPRDR_DATA_REQUEST");
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_data_request:");
     LOG_DEVEL(LOG_LEVEL_DEBUG, "  %d", g_clip_s2c.xrdp_clip_type);
+    if (!s_check_rem_and_log(s, 4, "Processing CLIPRDR_DATA_REQUEST"))
+    {
+        return 1;
+    }
     in_uint32_le(s, requestedFormatId);
     switch (requestedFormatId)
     {
@@ -1145,8 +1147,7 @@ clipboard_process_data_request(struct stream *s, int clip_msg_status,
  */
 static int
 clipboard_process_data_response_for_image(struct stream *s,
-        int clip_msg_status,
-        int clip_msg_len)
+        int clip_msg_status)
 {
     XSelectionRequestEvent *lxev;
     int len;
@@ -1155,7 +1156,7 @@ clipboard_process_data_response_for_image(struct stream *s,
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_data_response_for_image: "
               "CLIPRDR_DATA_RESPONSE_FOR_IMAGE");
     lxev = &g_saved_selection_req_event;
-    len = (int)(s->end - s->p);
+    len = s_rem(s);
     if (len < 1)
     {
         return 0;
@@ -1216,9 +1217,7 @@ clipboard_process_data_response_for_image(struct stream *s,
  * @return Status
  */
 static int
-clipboard_process_data_response_for_file(struct stream *s,
-        int clip_msg_status,
-        int clip_msg_len)
+clipboard_process_data_response_for_file(struct stream *s, int clip_msg_status)
 {
     XSelectionRequestEvent *lxev;
     int rv = 0;
@@ -1305,9 +1304,7 @@ clipboard_process_data_response_for_file(struct stream *s,
  * @return Status
  */
 static int
-clipboard_process_data_response_for_text(struct stream *s,
-        int clip_msg_status,
-        int clip_msg_len)
+clipboard_process_data_response_for_text(struct stream *s, int clip_msg_status)
 {
     XSelectionRequestEvent *lxev = &g_saved_selection_req_event;
     unsigned int byte_count;
@@ -1347,8 +1344,7 @@ clipboard_process_data_response_for_text(struct stream *s,
    clipboard data. */
 /*****************************************************************************/
 static int
-clipboard_process_data_response(struct stream *s, int clip_msg_status,
-                                int clip_msg_len)
+clipboard_process_data_response(struct stream *s, int clip_msg_status)
 {
     int rv = 0;
 
@@ -1373,18 +1369,15 @@ clipboard_process_data_response(struct stream *s, int clip_msg_status,
     }
     else if (g_clip_c2s.xrdp_clip_type == XRDP_CB_BITMAP)
     {
-        clipboard_process_data_response_for_image(s, clip_msg_status,
-                clip_msg_len);
+        clipboard_process_data_response_for_image(s, clip_msg_status);
     }
     else if (g_clip_c2s.xrdp_clip_type == XRDP_CB_FILE)
     {
-        clipboard_process_data_response_for_file(s, clip_msg_status,
-                clip_msg_len);
+        clipboard_process_data_response_for_file(s, clip_msg_status);
     }
     else
     {
-        clipboard_process_data_response_for_text(s, clip_msg_status,
-                clip_msg_len);
+        clipboard_process_data_response_for_text(s, clip_msg_status);
     }
     return rv;
 }
@@ -1392,8 +1385,7 @@ clipboard_process_data_response(struct stream *s, int clip_msg_status,
 
 /*****************************************************************************/
 static int
-clipboard_process_clip_caps(struct stream *s, int clip_msg_status,
-                            int clip_msg_len)
+clipboard_process_clip_caps(struct stream *s, int clip_msg_status)
 {
     int cCapabilitiesSets;
     int capabilitySetType;
@@ -1405,16 +1397,41 @@ clipboard_process_clip_caps(struct stream *s, int clip_msg_status,
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_clip_caps:");
     //LOG_DEVEL_HEXDUMP(LOG_LEVEL_TRACE, "", s->p, s->end - s->p);
+    if (!s_check_rem_and_log(s, 4, "Processing CLIPRDR_CAPS"))
+    {
+        return 1;
+    }
     in_uint16_le(s, cCapabilitiesSets);
     in_uint8s(s, 2); /* pad */
     for (index = 0; index < cCapabilitiesSets; index++)
     {
+        if (!s_check_rem_and_log(s, 2 + 2, "Processing CLIPRDR_CAPS_SET"))
+        {
+            return 1;
+        }
         holdp = s->p;
         in_uint16_le(s, capabilitySetType);
         in_uint16_le(s, lengthCapability);
+        // Length capabiliy must be at least two uint16_t and cannot
+        // extend beyond the end of the PDU
+        if (lengthCapability < (2 + 2) ||
+                !s_check_rem(s, lengthCapability - (2 + 2)))
+        {
+            LOG(LOG_LEVEL_ERROR, "Bad length in CLIPRDR_CAPS_SET");
+            return 1;
+        }
         switch (capabilitySetType)
         {
             case CB_CAPSTYPE_GENERAL:
+                // We've already checked the lengthCapability field doesn't
+                // extend beyond the end of the PDU. we can use it to check
+                // there is enough data in this structure
+                if (lengthCapability < 2 + 2 + 4 + 4)
+                {
+                    LOG(LOG_LEVEL_ERROR,
+                        "Bad length in CLIPRDR_GENERAL_CAPABILITY");
+                    return 1;
+                }
                 in_uint32_le(s, version); /* version */
                 in_uint32_le(s, flags); /* generalFlags */
                 LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_clip_caps: "
@@ -1439,89 +1456,70 @@ clipboard_process_clip_caps(struct stream *s, int clip_msg_status,
 }
 
 /*****************************************************************************/
-int
-clipboard_data_in(struct stream *s, int chan_id, int chan_flags, int length,
-                  int total_length)
+static int
+process_clipboard_pdu(struct stream *s)
 {
     int clip_msg_id;
     int clip_msg_len;
     int clip_msg_status;
-    int rv;
-    struct stream *ls;
+    int rv = 0;
 
 #if defined(XRDP_WAYLAND_CLIPBOARD)
     if (clipboard_wl_enabled())
     {
-        return clipboard_wl_data_in(s, chan_id, chan_flags, length,
-                                    total_length);
+        return clipboard_wl_process_pdu(s);
     }
 #endif
-    if (!g_clip_up)
+    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_data_in: "
+              "total_length %d in_request %d g_ins->size %d",
+              s_rem(s), g_clip_c2s.in_request, g_ins->size);
+
+    if (!s_check_rem_and_log(s, 8, "Parsing [MS-RDPECLIP] CLIPRDR_HEADER"))
     {
-        LOG_DEVEL(LOG_LEVEL_ERROR, "aborting clipboard_data_in - clipboard has not "
-                  "been initialized");
-        /* we return 0 here to indicate no protocol problem occurred */
-        return 0;
+        return 1;
     }
 
-    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_data_in: chan_id %d "
-              "chan_flags 0x%x length %d total_length %d "
-              "in_request %d g_ins->size %d",
-              chan_id, chan_flags, length, total_length,
-              g_clip_c2s.in_request, g_ins->size);
-
-    if ((chan_flags & 3) == 3)
-    {
-        ls = s;
-    }
-    else
-    {
-        if (chan_flags & 1)
-        {
-            init_stream(g_ins, total_length);
-        }
-
-        in_uint8a(s, g_ins->end, length);
-        g_ins->end += length;
-
-        if ((chan_flags & 2) == 0)
-        {
-            return 0;
-        }
-
-        ls = g_ins;
-    }
-
-    in_uint16_le(ls, clip_msg_id);
-    in_uint16_le(ls, clip_msg_status);
-    in_uint32_le(ls, clip_msg_len);
+    in_uint16_le(s, clip_msg_id);
+    in_uint16_le(s, clip_msg_status);
+    in_uint32_le(s, clip_msg_len);
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_data_in: clip_msg_id %d "
               "clip_msg_status %d clip_msg_len %d",
               clip_msg_id, clip_msg_status, clip_msg_len);
-    rv = 0;
 
-    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_data_in: %d", clip_msg_id);
+    // From [MS-RDPECLIP] Appendix A:
+    // The operating systems Windows Server 2003, Windows Vista,
+    // Windows Server 2008, Windows 7, Windows Server 2008 R2, Windows 8,
+    // Windows Server 2012, Windows 8.1, and Windows Server 2012 R2
+    // append four bytes to the end of clipboard PDUs. These four bytes
+    // are not included in the PDU size specified by the dataLen field
+    // and can be ignored.
+    //
+    // In other words, the passed-in length can be less than the PDU length,
+    // but not greater
+    if (clip_msg_len < 0 || clip_msg_len > s_rem(s))
+    {
+        LOG(LOG_LEVEL_ERROR, "Bad embedded size in clipboard PDU");
+        return 1;
+    }
+    s->end = s->p + clip_msg_len; // Possibly truncate PDU to shorter length
     switch (clip_msg_id)
     {
         /* sent by client or server when its local system clipboard is   */
         /* updated with new clipboard data; contains Clipboard Format ID */
         /* and name pairs of new Clipboard Formats on the clipboard.     */
         case CB_FORMAT_LIST: /* 2 CLIPRDR_FORMAT_ANNOUNCE */
-            rv = clipboard_process_format_announce(ls, clip_msg_status,
-                                                   clip_msg_len);
+            rv = clipboard_process_format_announce(s, clip_msg_status);
             break;
         /* response to CB_FORMAT_LIST; used to indicate whether */
         /* processing of the Format List PDU was successful     */
         case CB_FORMAT_LIST_RESPONSE: /* 3 CLIPRDR_FORMAT_ACK */
-            rv = clipboard_process_format_ack(ls, clip_msg_status,
-                                              clip_msg_len);
+            rv = clipboard_process_format_ack(s, clip_msg_status);
             break;
         /* sent by recipient of CB_FORMAT_LIST; used to request data for one */
         /* of the formats that was listed in CB_FORMAT_LIST                  */
         case CB_FORMAT_DATA_REQUEST: /* 4 CLIPRDR_DATA_REQUEST */
-            rv = clipboard_process_data_request(ls, clip_msg_status,
-                                                clip_msg_len);
+            rv = clipboard_process_data_request(s, clip_msg_status);
             break;
         /* sent as a reply to CB_FORMAT_DATA_REQUEST; used to indicate */
         /* whether processing of the CB_FORMAT_DATA_REQUEST was        */
@@ -1529,20 +1527,16 @@ clipboard_data_in(struct stream *s, int chan_id, int chan_flags, int length,
         /* CB_FORMAT_DATA_RESPONSE includes contents of requested      */
         /* clipboard data.                                             */
         case CB_FORMAT_DATA_RESPONSE: /* 5 CLIPRDR_DATA_RESPONSE */
-            rv = clipboard_process_data_response(ls, clip_msg_status,
-                                                 clip_msg_len);
+            rv = clipboard_process_data_response(s, clip_msg_status);
             break;
         case CB_CLIP_CAPS: /* 7 */
-            rv = clipboard_process_clip_caps(ls, clip_msg_status,
-                                             clip_msg_len);
+            rv = clipboard_process_clip_caps(s, clip_msg_status);
             break;
         case CB_FILECONTENTS_REQUEST: /* 8 */
-            rv = clipboard_process_file_request(ls, clip_msg_status,
-                                                clip_msg_len);
+            rv = clipboard_process_file_request(s, clip_msg_status);
             break;
         case CB_FILECONTENTS_RESPONSE: /* 9 */
-            rv = clipboard_process_file_response(ls, clip_msg_status,
-                                                 clip_msg_len);
+            rv = clipboard_process_file_response(s, clip_msg_status);
             break;
         default:
             LOG_DEVEL(LOG_LEVEL_ERROR, "clipboard_data_in: unknown clip_msg_id %d", clip_msg_id);
@@ -1550,6 +1544,63 @@ clipboard_data_in(struct stream *s, int chan_id, int chan_flags, int length,
     }
 
     XFlush(g_display);
+    return rv;
+}
+
+/*****************************************************************************/
+int
+clipboard_data_in(struct stream *s,
+                  struct vc_dechunker *dc,
+                  int chan_id, int chan_flags, int total_length)
+{
+    int rv;
+    enum vc_dechunker_status dechunker_status;
+    struct stream *dc_s;
+    int clip_up = g_clip_up;
+
+#if defined(XRDP_WAYLAND_CLIPBOARD)
+    if (clipboard_wl_enabled())
+    {
+        clip_up = 1; /* clipboard_wl_process_pdu() checks its own state */
+    }
+#endif
+    if (!clip_up)
+    {
+        LOG_DEVEL(LOG_LEVEL_ERROR, "aborting clipboard_data_in - clipboard has not "
+                  "been initialized");
+        /* we return 0 here to indicate no protocol problem occurred */
+        return 0;
+    }
+
+    dechunker_status = vc_dechunker_process_chunk(dc, s, chan_flags,
+                       total_length);
+
+    switch (dechunker_status)
+    {
+        case E_VC_INLINE_CHUNK:
+            rv = process_clipboard_pdu(s);
+            break;
+
+        case E_VC_IN_PROGRESS:
+            return 0;
+            break;
+
+        case E_VC_READY:
+            dc_s = vc_dechunker_get_stream(dc);
+            rv = process_clipboard_pdu(dc_s);
+            free_stream(dc_s);
+            break;
+
+        case E_VC_ERROR:
+            // Error has been logged
+            return 1;
+
+        default:
+            LOG(LOG_LEVEL_ERROR, "Dechunker returned unknown error %d",
+                (int)dechunker_status);
+            rv = 1;
+    }
+
     return rv;
 }
 
