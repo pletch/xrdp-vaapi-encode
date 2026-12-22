@@ -517,6 +517,7 @@ struct resize_queue_item
 {
     enum resize_queue_source src; // Where the item came from
     struct display_size_description description;
+    int force; // Run the full resize even if the layout is unchanged
 };
 
 int

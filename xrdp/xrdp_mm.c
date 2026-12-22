@@ -1696,6 +1696,7 @@ add_resize_request_to_queue(struct xrdp_mm *self,
     {
         resize_queue_item->src = src;
         resize_queue_item->description = *description;
+        resize_queue_item->force = 0;
 
         // See if there's already a previous item on the queue
         if (self->resize_queue->count > 0)
@@ -2152,7 +2153,17 @@ dynamic_monitor_process_queue(struct xrdp_mm *self)
                 = &wm->client_info->display_sizes;
 
         const int already_this_size =
-            display_size_description_equal(queued_size, current_size);
+            display_size_description_equal(queued_size, current_size) &&
+            !queue_head->force;
+
+        if (queue_head->force)
+        {
+            LOG(LOG_LEVEL_INFO,
+                "dynamic_monitor_process_queue: forced graphics reset"
+                " at the current layout (w: %d x h: %d)",
+                queued_size->session_width,
+                queued_size->session_height);
+        }
 
         if (already_this_size)
         {
@@ -2298,6 +2309,74 @@ xrdp_mm_drdynvc_up(struct xrdp_mm *self)
 }
 
 /******************************************************************************/
+/* XRDP_GFX_RESET_ON_RESUME_MS: mstsc can come back from a pause, e.g. the
+ * client PC's display sleeping, with a broken AVC444 decode that keyframes
+ * do not heal but a reconnect does. When the client resumes after a pause
+ * of at least that many ms, run the resize sequence at the current layout:
+ * GFX reset graphics + new surfaces, the module restarts capture and the
+ * encoder starts again with IDRs, as on a reconnect.
+ * Unset or 0 = off. */
+static void
+xrdp_mm_reset_on_resume(struct xrdp_mm *self, int suppress)
+{
+    const char *env = g_getenv("XRDP_GFX_RESET_ON_RESUME_MS");
+    unsigned int min_ms = (env != NULL) ? (unsigned int) g_atoi(env) : 0;
+    unsigned int now;
+    unsigned int paused_ms;
+    struct resize_queue_item *item;
+
+    if (min_ms == 0)
+    {
+        return;
+    }
+    if (self->resize_data != NULL)
+    {
+        /* our own resize suppresses and resumes output: not a client pause */
+        self->suppress_start_ms = 0;
+        return;
+    }
+    now = g_get_elapsed_ms();
+    if (suppress)
+    {
+        self->suppress_start_ms = (now == 0) ? 1 : now;
+        return;
+    }
+    if (self->suppress_start_ms == 0)
+    {
+        return;
+    }
+    paused_ms = now - self->suppress_start_ms;
+    self->suppress_start_ms = 0;
+    if (paused_ms < min_ms)
+    {
+        LOG(LOG_LEVEL_INFO, "reset on resume: paused %u ms, under %u ms,"
+            " no reset", paused_ms, min_ms);
+        return;
+    }
+    /* No resize_ready yet = no session to reset (e.g. the login screen):
+       a queued item would only run later, as a needless reset. */
+    if (!self->egfx_up || self->resize_queue == NULL ||
+            self->resize_ready == NULL_WAIT_OBJ)
+    {
+        LOG(LOG_LEVEL_INFO, "reset on resume: paused %u ms, but %s",
+            paused_ms, !self->egfx_up ? "GFX is not up" :
+            "the resize queue is not running");
+        return;
+    }
+    if (add_resize_request_to_queue(self, RQ_FROM_SERVER,
+                                    &self->wm->client_info->display_sizes) != 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "reset on resume: out of memory");
+        return;
+    }
+    item = (struct resize_queue_item *)
+           list_get_item(self->resize_queue, self->resize_queue->count - 1);
+    item->force = 1;
+    LOG(LOG_LEVEL_INFO, "reset on resume: paused %u ms, queued a graphics"
+        " reset at the current layout", paused_ms);
+}
+
+/******************************************************************************/
 int
 xrdp_mm_suppress_output(struct xrdp_mm *self, int suppress,
                         int left, int top, int right, int bottom)
@@ -2305,6 +2384,7 @@ xrdp_mm_suppress_output(struct xrdp_mm *self, int suppress,
     LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_mm_suppress_output: suppress %d "
               "left %d top %d right %d bottom %d",
               suppress, left, top, right, bottom);
+    xrdp_mm_reset_on_resume(self, suppress);
     if (self->mod != NULL)
     {
         if (self->mod->mod_suppress_output != NULL)
