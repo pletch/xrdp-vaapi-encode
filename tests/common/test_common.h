@@ -7,11 +7,20 @@
 char *
 bin_to_hex(const char *input, int length);
 
+/*
+ * Returns true if the name is in the comma separated list
+ *
+ * list is limited to 256 characters.
+ */
+int
+name_in_comma_separated_list(const char *name, const char *list);
+
 Suite *make_suite_test_dechunker(void);
 Suite *make_suite_test_explicit_bzero(void);
 Suite *make_suite_test_fifo(void);
 Suite *make_suite_test_list(void);
 Suite *make_suite_test_list16(void);
+Suite *make_suite_test_log(void);
 Suite *make_suite_test_parse(void);
 Suite *make_suite_test_set_int(void);
 Suite *make_suite_test_string(void);
