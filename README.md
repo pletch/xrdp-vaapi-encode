@@ -699,6 +699,12 @@ nothing on a desktop that merely ticks.
   Microsoft's own workaround for its hosts, which is to disable AVC444. Not
   tested here, and it gives up 4:4:4 chroma for every client.
 
+A related symptom - pink that an IDR does not clear, seen in mstsc after the
+client PC's display slept - cleared only on a reconnect. Setting
+`XRDP_GFX_RESET_ON_RESUME_MS` (e.g. `1000`, in the `xrdp.service` drop-in)
+makes xrdp reset graphics when the client resumes after such a pause, which
+has kept it away so far. It costs ~55 ms per resume.
+
 ### Tuning
 
 All of these are `[SessionVariables]` in `sesman.ini`, documented there as well:
@@ -728,6 +734,7 @@ and never xrdp:
 | -------- | ------- | ------ |
 | `XRDP_GFX_FRAME_LOG` | off | one log line per encoded frame |
 | `XRDP_GFX_FRAMES_IN_FLIGHT` | 2 | encoder queue depth |
+| `XRDP_GFX_RESET_ON_RESUME_MS` | off | after the client pauses output for at least this many ms (minimized, or its display asleep), reset graphics on resume as a reconnect would; `0` or unset: never |
 
 These are read by xorgxrdp rather than the encoder, and are documented in the
 [xorgxrdp fork](https://github.com/pletch/xorgxrdp-glamor-gbm):

@@ -458,6 +458,9 @@ struct xrdp_mm
     /* wait obj for resize_queue
      * Only allocated when the queue can be processed */
     tbus resize_ready;
+    /* XRDP_GFX_RESET_ON_RESUME_MS: when the current client
+     * pause started (0 = not paused, or paused by a resize) */
+    unsigned int suppress_start_ms;
     /* Last sync event if a module isn't loaded */
     int last_sync_saved;
     int last_sync_key_flags;
