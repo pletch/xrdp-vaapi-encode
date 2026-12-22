@@ -76,12 +76,22 @@ session_start_preamble(struct login_info *login_info,
 #endif
 
     /* Session modules may want to know how the session will be
-       displayed, e.g. to choose a GPU (or none) for it */
-    if (sd->params->codec[0] != '\0' &&
-            auth_put_env(login_info->auth_info, "XRDP_SESSION_CODEC",
-                         sd->params->codec) != 0)
+       displayed, e.g. to choose a GPU (or none) for it. Only pass on
+       the values xrdp documents */
+    if (sd->params->codec[0] != '\0')
     {
-        return E_SCP_SCREATE_GENERAL_ERROR;
+        if (g_strcmp(sd->params->codec, "h264") != 0 &&
+                g_strcmp(sd->params->codec, "rfx") != 0 &&
+                g_strcmp(sd->params->codec, "jpeg") != 0)
+        {
+            LOG(LOG_LEVEL_WARNING, "Ignoring unknown session codec \"%s\"",
+                sd->params->codec);
+        }
+        else if (auth_put_env(login_info->auth_info, "XRDP_SESSION_CODEC",
+                              sd->params->codec) != 0)
+        {
+            return E_SCP_SCREATE_GENERAL_ERROR;
+        }
     }
 
     if (auth_start_session(login_info->auth_info, sd->display) != 0)

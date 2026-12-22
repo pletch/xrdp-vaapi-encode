@@ -528,6 +528,10 @@ rail_process_exec(struct stream *s, int size)
     unsigned int ArgumentsLen;
 
     LOG_DEVEL(LOG_LEVEL_INFO, "chansrv::rail_process_exec:");
+    if (!s_check_rem_and_log(s, 8, "Parsing [MS-RDPERP] TS_RAIL_ORDER_EXEC"))
+    {
+        return 1;
+    }
     in_uint16_le(s, flags);
     in_uint16_le(s, ExeOrFileLength);
     in_uint16_le(s, WorkingDirLength);
@@ -670,6 +674,10 @@ rail_process_activate(struct stream *s, int size)
     Window transient_for = 0;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_activate:");
+    if (!s_check_rem_and_log(s, 5, "Parsing [MS-RDPERP] TS_RAIL_ORDER_ACTIVATE"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint8(s, enabled);
 
@@ -777,6 +785,10 @@ rail_process_system_param(struct stream *s, int size)
     int system_param;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_system_param:");
+    if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPERP] TS_RAIL_ORDER_SYSPARAM"))
+    {
+        return 1;
+    }
     in_uint32_le(s, system_param);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "  system_param 0x%8.8x", system_param);
     /*
@@ -969,6 +981,10 @@ rail_process_system_command(struct stream *s, int size)
     int index;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_system_command:");
+    if (!s_check_rem_and_log(s, 6, "Parsing [MS-RDPERP] TS_RAIL_ORDER_SYSCOMMAND"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint16_le(s, command);
 
@@ -1025,6 +1041,10 @@ rail_process_handshake(struct stream *s, int size)
     int build_number;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_handshake:");
+    if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPERP] TS_RAIL_ORDER_HANDSHAKE"))
+    {
+        return 1;
+    }
     in_uint32_le(s, build_number);
     LOG(LOG_LEVEL_DEBUG, "  build_number 0x%8.8x", build_number);
     if (!g_desktop_arc_sent)
@@ -1046,6 +1066,10 @@ rail_process_notify_event(struct stream *s, int size)
     int message;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_notify_event:");
+    if (!s_check_rem_and_log(s, 12, "Parsing [MS-RDPERP] TS_RAIL_ORDER_NOTIFY_EVENT"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint32_le(s, notify_id);
     in_uint32_le(s, message);
@@ -1067,6 +1091,10 @@ rail_process_window_move(struct stream *s, int size)
     struct rail_window_data *rwd;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_window_move:");
+    if (!s_check_rem_and_log(s, 12, "Parsing [MS-RDPERP] TS_RAIL_ORDER_WINDOWMOVE"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint16_le(s, si16);
     left = si16;
@@ -1118,6 +1146,10 @@ rail_process_local_move_size(struct stream *s, int size)
     tsi16 si16;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_local_move_size:");
+    if (!s_check_rem_and_log(s, 12, "Parsing [MS-RDPERP] TS_RAIL_ORDER_LOCALMOVESIZE"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint16_le(s, is_move_size_start);
     in_uint16_le(s, move_size_type);
@@ -1147,6 +1179,10 @@ rail_process_client_status(struct stream *s, int size)
     int flags;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_client_status:");
+    if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPERP] TS_RAIL_ORDER_CLIENTSTATUS"))
+    {
+        return 1;
+    }
     in_uint32_le(s, flags);
     LOG(LOG_LEVEL_DEBUG, "  flags 0x%8.8x", flags);
     return 0;
@@ -1162,6 +1198,10 @@ rail_process_sys_menu(struct stream *s, int size)
     tsi16 si16;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_sys_menu:");
+    if (!s_check_rem_and_log(s, 8, "Parsing [MS-RDPERP] TS_RAIL_ORDER_SYSMENU"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint16_le(s, si16);
     left = si16;
@@ -1178,6 +1218,10 @@ rail_process_lang_bar_info(struct stream *s, int size)
     int language_bar_status;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_process_lang_bar_info:");
+    if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPERP] TS_RAIL_ORDER_LANGBARINFO"))
+    {
+        return 1;
+    }
     in_uint32_le(s, language_bar_status);
     LOG(LOG_LEVEL_DEBUG, "  language_bar_status 0x%8.8x", language_bar_status);
     return 0;
@@ -1216,6 +1260,7 @@ rail_data_in(struct stream *s, int chan_id, int chan_flags, int length,
 {
     int code;
     int size;
+    struct stream order_s = {0};
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_data_in:");
 #if defined(XRDP_WAYLAND_RAIL)
@@ -1228,9 +1273,29 @@ rail_data_in(struct stream *s, int chan_id, int chan_flags, int length,
     {
         return 0; /* rail_init said why */
     }
+    if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPERP] TS_RAIL_PDU_HEADER"))
+    {
+        return 1;
+    }
     in_uint8(s, code);
     in_uint8s(s, 1);
-    in_uint16_le(s, size);
+    in_uint16_le(s, size); /* orderLength, including this header */
+
+    /* [MS-RDPERP] 2.2.2.1 */
+    if (size < 4 || !s_check_rem(s, size - 4))
+    {
+        LOG(LOG_LEVEL_ERROR, "rail_data_in: bad orderLength %d for "
+            "orderType %d (%d bytes available)", size, code, s_rem(s) + 4);
+        return 1;
+    }
+
+    /* Give the order handlers a stream which ends with this order, so
+     * their bounds checks can't be satisfied by data that follows it */
+    order_s.data = s->p;
+    order_s.p = s->p;
+    order_s.end = s->p + (size - 4);
+    order_s.size = size - 4;
+    s = &order_s;
 
     switch (code)
     {
